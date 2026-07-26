@@ -195,6 +195,7 @@
             border:1px solid var(--line); border-left:3px solid var(--brass); border-radius:8px; padding:10px 12px; min-height:56px }
   .preview .pico{ flex:none; font-size:14px; margin-top:1px }
   .preview b{font-weight:600}
+  .preview .capnote{ color:var(--muted); font-style:italic }
   .send{ font-family:var(--body); font-size:13.5px; font-weight:700; border:0; border-radius:8px; padding:13px; cursor:pointer; color:var(--panel); background:var(--buy); transition:.12s }
   .send.sell{ background:var(--sell) }
   .send:hover{ filter:brightness(1.05) }
@@ -446,7 +447,7 @@ function saveAcct(){ try{ localStorage.setItem('helix-acct', JSON.stringify(acct
 function applyTrade(side, filled, notionalCents){ if(filled<=0) return;
   if(side==='B'){ acct.cash-=notionalCents; acct.shares+=filled; } else { acct.cash+=notionalCents; acct.shares-=filled; }
   saveAcct(); }
-function money(c){ return '$'+(c/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}); }
+function money(c){ return (c<0?'−$':'$')+(Math.abs(c)/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}); }
 function renderAcct(){
   const val=acct.cash+acct.shares*lastCents, pnl=val-START, pct=pnl/START*100;
   document.getElementById('acctValue').textContent=money(val);
@@ -459,21 +460,23 @@ function renderAcct(){
   const note=document.getElementById('acctNote');
   if(acct.shares===0 && acct.cash===START) note.innerHTML='You start with <b>$100,000</b> in play money. Buy some HELX, then watch your value rise or fall with the price.';
   else if(acct.shares>0) note.innerHTML=`You own <b>${acct.shares.toLocaleString()}</b> shares worth <b>${money(acct.shares*lastCents)}</b>. You're ${pnl>=0?'<b class="buyC">up</b>':'<b class="sellC">down</b>'} ${money(Math.abs(pnl))} overall — the price moving changes this live.`;
-  else if(acct.shares<0) note.innerHTML=`You sold <b>${(-acct.shares).toLocaleString()}</b> shares you didn't own (a “short”). If the price falls you profit; if it rises you lose.`;
+  else if(acct.shares<0) note.innerHTML=`You're <b>short ${(-acct.shares).toLocaleString()}</b> shares — you sold shares you borrowed and must buy back later (worth <b>${money(-acct.shares*lastCents)}</b> now). The extra cash isn't profit: your account value already subtracts that buy-back cost. You <b class="buyC">profit if the price falls</b>, lose if it rises.`;
   else note.innerHTML=`All in cash. You're ${pnl>=0?'<b class="buyC">up</b>':'<b class="sellC">down</b>'} <b>${money(Math.abs(pnl))}</b> overall.`;
 }
 document.getElementById('reset').onclick=()=>{ acct={cash:START, shares:0}; saveAcct(); renderAcct();
   document.getElementById('result').textContent='Account reset to $100,000.'; };
 
-function seedBook(){ for(let i=1;i<=14;i++){ const n=1+((rng()*3)|0);
-  for(let k=0;k<n;k++) book.add(book.nextRef++, 'B', (2+((rng()*18)|0))*100, fair-i*TICK);
-  for(let k=0;k<n;k++) book.add(book.nextRef++, 'S', (2+((rng()*18)|0))*100, fair+i*TICK); } }
+let halfSpread=6;   // cents from mid to each touch; varies to give a realistic spread
+function seedBook(){ for(let i=0;i<12;i++){ const off=halfSpread+i*2; const n=1+((rng()*3)|0);
+  for(let k=0;k<n;k++){ book.add(book.nextRef++, 'B', (2+((rng()*18)|0))*100, Math.max(1,fair-off));
+    book.add(book.nextRef++, 'S', (2+((rng()*18)|0))*100, fair+off); } } }
 function onFill(px,shares,aggr){ last=px; volume+=shares; tradeCount++; addTape(px,shares,aggr); }
-function step(){ evtCount++; fair += (rng()<0.5?-1:1)*((rng()*2)|0)*TICK; const r=rng();
-  if(r<0.14){ const s=rng()<0.5?'B':'S'; book.cross(s,(1+((rng()*6)|0))*100,0,true,onFill); }
-  else if(r<0.60){ const s=rng()<0.5?'B':'S'; const drift=((rng()*5)|0)-2; const px=fair+(s==='B'?drift:-drift)*TICK;
-    const res=book.cross(s,(1+((rng()*14)|0))*100,px,false,onFill); if(res.residual>0) book.add(book.nextRef++, s, res.residual, px); }
-  else if(r<0.80){ const s=rng()<0.5?'B':'S'; const off=1+((rng()*10)|0); book.add(book.nextRef++, s, (2+((rng()*16)|0))*100, fair+(s==='B'?-off:off)*TICK); }
+function step(){ evtCount++; fair += (rng()<0.5?-1:1)*((rng()*2)|0);
+  if(((rng()*16)|0)===0) halfSpread=Math.max(3,Math.min(14, halfSpread+(rng()<0.5?-1:1)));
+  const r=rng();
+  if(r<0.26){ book.cross(rng()<0.5?'B':'S',(1+((rng()*4)|0))*100,0,true,onFill); }
+  else if(r<0.86){ const s=rng()<0.5?'B':'S'; const off=halfSpread+((rng()*14)|0); const px=Math.max(1,fair+(s==='B'?-off:off));
+    const res=book.cross(s,(2+((rng()*16)|0))*100,px,false,onFill); if(res.residual>0) book.add(book.nextRef++, s, res.residual, px); }
   else book.cancelRandom(rng); }
 
 /* ---- order ticket ---- */
@@ -486,38 +489,72 @@ function setSide(s){ mySide=s; tBuy.classList.toggle('on',s==='buy'); tSell.clas
 tBuy.onclick=()=>setSide('buy'); tSell.onclick=()=>setSide('sell');
 inPrice.oninput=updatePreview; inSize.oninput=updatePreview;
 document.getElementById('useTouch').onclick=()=>{ const t=mySide==='buy'?curAsk:curBid; if(t!=null){ inPrice.value=(t/100).toFixed(2); updatePreview(); } };
+// How many shares this order is allowed. Long side: no margin (spend only your
+// cash). Short side: you may sell shares you don't own, but the position is
+// collateralized — total short value can't exceed your account value (no leverage).
+function allowedSize(side, price, reqSz){
+  const pc=Math.round(price*100);
+  if(side==='B') return Math.min(reqSz, Math.max(0, Math.floor(acct.cash/pc)));
+  // Closing longs is free; a short is a liability valued at the market mark, so
+  // collateralize it against account value at that mark (not the order's limit).
+  const mark=Math.max(1, lastCents);
+  const equity=acct.cash + acct.shares*lastCents;
+  const maxShort=Math.max(0, Math.floor(equity/mark));
+  return Math.min(reqSz, Math.max(0,acct.shares) + maxShort);
+}
 function updatePreview(){
-  const price=parseFloat(inPrice.value), sz=parseInt(inSize.value,10);
-  if(!(price>0)||!(sz>0)){ previewIco.textContent='◆'; previewTxt.textContent="Choose a price and size — I'll tell you what happens."; return; }
-  const pc=Math.round(price*100), cost=money(Math.round(sz*price*100));
-  if(mySide==='buy'){
+  const price=parseFloat(inPrice.value), reqSz=parseInt(inSize.value,10);
+  if(!(price>0)||!(reqSz>0)){ previewIco.textContent='◆'; previewTxt.textContent="Choose a price and size — I'll tell you what happens."; return; }
+  const pc=Math.round(price*100), s=mySide==='buy'?'B':'S';
+  if(s==='B'){
+    const maxAfford=Math.floor(acct.cash/pc);
+    if(maxAfford<=0){ previewIco.textContent='✕';
+      previewTxt.innerHTML=`Not enough cash: you have <b>${money(acct.cash)}</b>, which can't buy even one share at $${price.toFixed(2)}. Sell some shares or lower the price.`; return; }
+    const sz=Math.min(reqSz, maxAfford);
+    const cap=sz<reqSz?` <span class="capnote">— capped to ${sz.toLocaleString()}, all your ${money(acct.cash)} covers</span>`:'';
     if(curAsk!=null && pc>=curAsk){ previewIco.textContent='✓';
-      previewTxt.innerHTML=`Trades <b>right away</b>: buys up to <b>${sz.toLocaleString()}</b> shares from the cheapest sellers, from <b>$${(curAsk/100).toFixed(2)}</b> (about <b>${cost}</b>).`; }
+      previewTxt.innerHTML=`Trades <b>right away</b>: buys <b>${sz.toLocaleString()}</b> shares from the cheapest sellers, from <b>$${(curAsk/100).toFixed(2)}</b> (about <b>${money(sz*curAsk)}</b>).${cap}`; }
     else { previewIco.textContent='◷';
-      previewTxt.innerHTML=`<b>Waits in line.</b> Sellers want at least <b>$${curAsk!=null?(curAsk/100).toFixed(2):'—'}</b>, so your $${price.toFixed(2)} offer only fills if a seller drops to it.`; }
+      previewTxt.innerHTML=`<b>Waits in line.</b> Sellers want at least <b>$${curAsk!=null?(curAsk/100).toFixed(2):'—'}</b>, so your $${price.toFixed(2)} offer only fills if a seller drops to it.${cap}`; }
   } else {
+    const owned=Math.max(0,acct.shares);
+    const sz=allowedSize('S', price, reqSz);
+    if(sz<=0){ previewIco.textContent='✕';
+      previewTxt.innerHTML=`Your account has no value left to support a sale right now.`; return; }
+    const shortPart=Math.max(0, sz-owned);
+    const cap=sz<reqSz?` <span class="capnote">— capped to ${sz.toLocaleString()}, the most your account supports</span>`:'';
+    const shortLine=shortPart>0?` <b>${shortPart.toLocaleString()}</b> of these open a <b>short</b> — shares you don't own, sold betting the price falls.`:'';
     if(curBid!=null && pc<=curBid){ previewIco.textContent='✓';
-      previewTxt.innerHTML=`Trades <b>right away</b>: sells up to <b>${sz.toLocaleString()}</b> shares to the highest buyers, from <b>$${(curBid/100).toFixed(2)}</b> (about <b>${cost}</b>).`; }
+      previewTxt.innerHTML=`Trades <b>right away</b>: sells <b>${sz.toLocaleString()}</b> shares to the highest buyers, from <b>$${(curBid/100).toFixed(2)}</b> (about <b>${money(sz*curBid)}</b>).${shortLine}${cap}`; }
     else { previewIco.textContent='◷';
-      previewTxt.innerHTML=`<b>Waits in line.</b> Buyers only pay up to <b>$${curBid!=null?(curBid/100).toFixed(2):'—'}</b>, so your $${price.toFixed(2)} price only fills if a buyer rises to it.`; }
+      previewTxt.innerHTML=`<b>Waits in line.</b> Buyers only pay up to <b>$${curBid!=null?(curBid/100).toFixed(2):'—'}</b>, so your $${price.toFixed(2)} price only fills if a buyer rises to it.${shortLine}${cap}`; }
   }
 }
 sendBtn.onclick=async ()=>{
-  const price=parseFloat(inPrice.value), sz=parseInt(inSize.value,10);
-  if(!(price>0)||!(sz>0)){ resultEl.textContent='Enter a price and number of shares first.'; return; }
+  const price=parseFloat(inPrice.value), reqSz=parseInt(inSize.value,10);
+  if(!(price>0)||!(reqSz>0)){ resultEl.textContent='Enter a price and number of shares first.'; return; }
   const s=mySide==='buy'?'B':'S', verb=mySide==='buy'?'bought':'sold';
+  // Long side: no margin (can't spend cash you don't have). Short side allowed,
+  // but collateralized so the account can't be leveraged past its value.
+  if(s==='B' && Math.floor(acct.cash/Math.round(price*100))<=0){
+    resultEl.innerHTML=`Not enough cash — you have <b>${money(acct.cash)}</b>. Sell some shares or lower the price.`; return; }
+  const sz=allowedSize(s, price, reqSz);
+  if(sz<=0){ resultEl.textContent="Your account has no value left to support this order."; return; }
+  const clamped=sz<reqSz, ownedBefore=Math.max(0,acct.shares);
+  const capMsg = clamped ? `Adjusted to ${sz.toLocaleString()} (${s==='B'?'all your cash covers':'the most your account supports'}). ` : '';
+  const shortSuffix = () => acct.shares<0 ? ` You're now <b>short ${(-acct.shares).toLocaleString()}</b> shares.` : '';
   if(MODE==='connected'){
     try{ const j=await postOrder(s, price, sz); applyTrade(s, j.filled, j.notional||0);
-      resultEl.innerHTML=j.filled>0 ? `You <b>${verb} ${j.filled.toLocaleString()}</b> shares for <b>${money(j.notional||0)}</b>`+(j.residual>0?`, ${j.residual.toLocaleString()} still waiting.`:'.')
-        : `Order placed — <b>${sz.toLocaleString()}</b> shares waiting at <b>$${price.toFixed(2)}</b>.`;
+      resultEl.innerHTML=capMsg+(j.filled>0 ? `You <b>${verb} ${j.filled.toLocaleString()}</b> shares for <b>${money(j.notional||0)}</b>`+(j.residual>0?`, ${j.residual.toLocaleString()} still waiting.`:'.')+shortSuffix()
+        : `Order placed — <b>${sz.toLocaleString()}</b> shares waiting at <b>$${price.toFixed(2)}</b>.`);
       paint(await fetchState()); }catch(e){ resultEl.textContent='Could not reach the engine.'; }
   } else {
     const px=Math.round(price*100); let got=0, notional=0; prevLast=last;
     const r2=book.cross(s,sz,px,false,(fpx,fsh,aggr)=>{ onFill(fpx,fsh,aggr); got+=fsh; notional+=fsh*fpx; });
     if(r2.residual>0) book.add(book.nextRef++, s, r2.residual, px);
     applyTrade(s, got, notional);
-    resultEl.innerHTML=got>0 ? `You <b>${verb} ${got.toLocaleString()}</b> shares for <b>${money(notional)}</b>`+(r2.residual>0?`, ${r2.residual.toLocaleString()} still waiting.`:'.')
-      : `Order placed — <b>${sz.toLocaleString()}</b> shares waiting at <b>$${price.toFixed(2)}</b>.`;
+    resultEl.innerHTML=capMsg+(got>0 ? `You <b>${verb} ${got.toLocaleString()}</b> shares for <b>${money(notional)}</b>`+(r2.residual>0?`, ${r2.residual.toLocaleString()} still waiting.`:'.')+shortSuffix()
+      : `Order placed — <b>${sz.toLocaleString()}</b> shares waiting at <b>$${price.toFixed(2)}</b>.`);
     paint(simState());
   }
 };
@@ -530,7 +567,7 @@ function lvlRow(cls,l,mx,best){ const w=(l[1]/mx*100).toFixed(1); const hit=flas
   return `<div class="lvl ${cls}${hit}${bc}"><span class="ct">${l[2]}</span><span class="sz">${l[1].toLocaleString()}</span><span class="px">${fmt(l[0])}</span><span class="bar" style="width:${w}%"></span></div>`; }
 function addTape(px,shares,aggr){ tapeRows.unshift({px,shares,aggr,t:Date.now()}); if(tapeRows.length>80) tapeRows.pop(); }
 
-function paint(st){
+function paint(st, advance=true){
   flashPx.clear(); for(const tr of st.trades){ if(tr.t>lastTradeTs) flashPx.add(tr.px); }
   const newTs=lastTradeTs; lastTradeTs=st.trades.length?st.trades[0].t:lastTradeTs;
   const mx=maxSh(st.asks, st.bids);
@@ -552,7 +589,8 @@ function paint(st){
     const isNew=r.t>newTs?' new':'', buy=r.side==='B';
     return `<div class="act ${buy?'buy':'sell'}${isNew}"><span class="ico">${buy?'▲':'▼'}</span><span class="txt">${buy?'A buyer':'A seller'} <b>${buy?'bought':'sold'} ${r.shares.toLocaleString()} shares</b> at <span class="amt">$${fmt(r.px)}</span></span><span class="tm">${tm}</span></div>`; }).join('');
   document.getElementById('feedAux').textContent=st.stats.trades.toLocaleString()+' trades';
-  prices.push(st.last); if(prices.length>260) prices.shift(); renderChart();
+  if(advance){ prices.push(st.last); if(prices.length>260) prices.shift(); }
+  renderChart();
   document.getElementById('sOps').textContent=st.stats.orders.toLocaleString();
   document.getElementById('sMatch').textContent=st.stats.trades.toLocaleString();
   document.getElementById('sRest').textContent=st.stats.resting.toLocaleString();
@@ -614,7 +652,7 @@ function setPace(ms){ paceMs=ms; clearTimeout(simTimer);
 document.querySelectorAll('#pace button').forEach(b=> b.onclick=()=>setPace(+b.dataset.ms));
 function startConnected(){ MODE='connected'; const badge=document.getElementById('srcBadge'); badge.textContent='Real Java engine'; badge.classList.add('java');
   document.getElementById('footNote').textContent='Live — every trade is matched by a real Java engine on the server.';
-  const poll=async ()=>{ try{ paint(await fetchState()); }catch(e){} }; poll(); connTimer=setInterval(poll, 260); }
+  const poll=async ()=>{ try{ paint(await fetchState(), paceMs>0); }catch(e){} }; poll(); connTimer=setInterval(poll, 260); }
 function startSim(){ MODE='sim'; document.getElementById('srcBadge').textContent='Simulated';
   document.getElementById('footNote').textContent='A practice simulation running in your browser.'; seedBook(); paint(simState()); scheduleSim(); }
 async function init(){ let connected=false;

@@ -56,6 +56,7 @@ public final class DemoServer {
     private long nextRef = 1;
     private int fairE4 = OPEN;
     private int lastE4 = OPEN;
+    private int halfSpread = 6;         // ticks (cents) from mid to each side's touch
     private long volume;
     private long ordersProcessed;
     private long tradesPrinted;
@@ -102,11 +103,14 @@ public final class DemoServer {
     // ------------------------------------------------------------------
 
     private void seedBook() {
-        for (int i = 1; i <= 14; i++) {
+        // Levels are spaced a few cents apart (not one per cent), so the best
+        // bid/ask sit ~halfSpread from the mid and the spread is realistically wide.
+        for (int i = 0; i < 12; i++) {
+            final int off = halfSpread + i * 2;
             final int n = 1 + rng.nextInt(3);
             for (int k = 0; k < n; k++) {
-                track(add(OrderBook.BUY, (2 + rng.nextInt(18)) * 100, OPEN - i * TICK));
-                track(add(OrderBook.SELL, (2 + rng.nextInt(18)) * 100, OPEN + i * TICK));
+                track(add(OrderBook.BUY, (2 + rng.nextInt(18)) * 100, clampTick(OPEN - off * TICK)));
+                track(add(OrderBook.SELL, (2 + rng.nextInt(18)) * 100, clampTick(OPEN + off * TICK)));
             }
         }
     }
@@ -130,22 +134,18 @@ public final class DemoServer {
 
     private void step() {
         ordersProcessed++;
-        fairE4 += (rng.nextBoolean() ? 1 : -1) * rng.nextInt(2) * TICK;
+        fairE4 += (rng.nextBoolean() ? 1 : -1) * rng.nextInt(2) * TICK;   // mid drifts
+        if (rng.nextInt(16) == 0) {                                       // liquidity ebbs and flows
+            halfSpread = Math.max(3, Math.min(14, halfSpread + (rng.nextBoolean() ? 1 : -1)));
+        }
         final int roll = rng.nextInt(100);
-        if (roll < 14) {
-            engine.submitMarket(nextRef++, side(), (1 + rng.nextInt(6)) * 100, onFill);
-        } else if (roll < 60) {
+        if (roll < 26) {
+            // Marketable order: takes liquidity at the touch and prints a trade.
+            engine.submitMarket(nextRef++, side(), (1 + rng.nextInt(4)) * 100, onFill);
+        } else if (roll < 86) {
+            // Passive order: refills depth outside the spread (never crosses).
             final byte s = side();
-            final int drift = rng.nextInt(5) - 2;
-            final int px = clampTick(fairE4 + (s == OrderBook.BUY ? drift : -drift) * TICK);
-            final long ref = nextRef++;
-            engine.submitLimit(ref, s, (1 + rng.nextInt(14)) * 100, px, onFill);
-            track(ref);
-        } else if (roll < 80) {
-            // Passive-ish order: still routed through the engine so it matches
-            // rather than resting into a crossed book if the touch has drifted.
-            final byte s = side();
-            final int off = 1 + rng.nextInt(10);
+            final int off = halfSpread + rng.nextInt(14);
             final int px = clampTick(fairE4 + (s == OrderBook.BUY ? -off : off) * TICK);
             final long ref = nextRef++;
             engine.submitLimit(ref, s, (2 + rng.nextInt(16)) * 100, px, onFill);
