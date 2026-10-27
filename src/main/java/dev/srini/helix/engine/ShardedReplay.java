@@ -146,7 +146,7 @@ public final class ShardedReplay {
         return elapsed;
     }
 
-    private static final class Worker implements Runnable {
+    static final class Worker implements Runnable {
         final OneToOneRingBuffer ring;
         final BookManager books = new BookManager(new Pool(1 << 18, 1 << 14), 4096);
         private final ItchParser parser = new ItchParser(books);
