@@ -33,15 +33,23 @@ JMH, warm JVM, single core (Apple Silicon, JDK 24). Reproduce with `./gradlew jm
 
 | Path | Result |
 | --- | --- |
-| ITCH decode only (to counting sink) | **~61M messages/sec** (12.3 ops/s × 5M) |
-| Decode + full order-book rebuild, 1 thread | **~5.0M messages/sec** (1.0 ops/s × 5M) |
-| Decode + rebuild, 4-shard sharded replay | **~9.6M messages/sec** (2.2× single-thread) |
-| Book op, add+delete pair (SampleTime) | p50 **83 ns**, p99 **208 ns**, avg 70 ns |
+| ITCH decode only (to counting sink) | **~57M messages/sec** (11.4 ops/s × 5M) |
+| Decode + full order-book rebuild, 1 thread | **~5.1M messages/sec** (0.9 ops/s × 5M) |
+| Decode + rebuild, 4-shard sharded replay | **~16.4M messages/sec** (3.2× single-thread) |
+| Book op, add+delete pair (SampleTime) | p50 **83 ns**, p99 **625 ns**, avg 84 ns |
 
 The sharded pipeline (`engine/ShardedReplay`) partitions books across worker
 threads by stock-locate id; on an 8-core machine 4 shards is the sweet spot (8
-shards oversubscribe once the reader thread is counted). At the sharded rate a
-full ITCH trading day (~230M messages) rebuilds in roughly 24 seconds.
+shards oversubscribe once the reader thread is counted). The full table from
+`ShardedReplay captures/synthetic.itch 8` on 5M messages: 1 thread 5.1M/sec,
+2 shards 9.8M (1.91×), 4 shards 16.4M (3.20×), 8 shards 10.7M (2.08×). At the
+4-shard rate a full ITCH trading day (~230M messages) rebuilds in roughly 14 seconds.
+
+Shutdown correctness: a worker that observes its stop flag while its ring still
+holds messages must drain the ring before exiting, or those messages are lost
+silently. One 4 MiB shard ring holds 87,381 add-order messages, so that is the
+worst case a single shard can drop. `ShardWorkerShutdownTest` pins both the
+occupancy and the drain; every case in it fails if the drain loop is removed.
 
 ## Allocation
 
