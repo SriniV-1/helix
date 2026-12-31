@@ -51,7 +51,7 @@ little, since 8 workers plus the reader oversubscribe the cores.
 
 Run `./gradlew -q replayProfile` with Java 21 or manually dispatch
 [Replay correctness](.github/workflows/replay.yml). After the tests pass, the
-manual job uploads the Git revision, runner CPU, memory, Java version and raw
+profile job on pull requests and manual runs uploads the Git revision, runner CPU, memory, Java version and raw
 repetitions as `replay-profile`. Hosted runner timings depend on CPU contention.
 
 Each workload uses seed 42, 128 symbols and 512,000 frames. The first is uniform.

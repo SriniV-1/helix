@@ -29,7 +29,7 @@ jobs:
             build/replay-failures/
 
   profile:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'push'
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
