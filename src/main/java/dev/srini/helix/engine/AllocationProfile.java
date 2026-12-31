@@ -138,7 +138,7 @@ public final class AllocationProfile {
         return false;
     }
 
-    private static long decode(UnsafeBuffer buf, long size, ItchParser parser) {
+    static long decode(UnsafeBuffer buf, long size, ItchParser parser) {
         long count = 0;
         int offset = 0;
         while (offset + 2 <= size) {
@@ -174,7 +174,7 @@ public final class AllocationProfile {
         }
     }
 
-    private static final class CountingListener implements ItchListener {
+    static final class CountingListener implements ItchListener {
         long n;
         public void onSystemEvent(int a, long b, byte c) { n++; }
         public void onStockDirectory(int a, long b, long c) { n++; }

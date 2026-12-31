@@ -13,6 +13,12 @@ public final class BookManager implements ItchListener {
     private final Int2ObjectHashMap<OrderBook> books = new Int2ObjectHashMap<>();
     private final Pool pool;
     private final int perBookOrders;
+    private final FillListener fills;
+
+    @FunctionalInterface
+    public interface FillListener {
+        void onFill(int locate, long ref, int shares, int priceE4, long match);
+    }
 
     private long messages;
     private long addOrders;
@@ -23,6 +29,11 @@ public final class BookManager implements ItchListener {
     private long trades;
 
     public BookManager(Pool pool, int perBookOrders) {
+        this(pool, perBookOrders, null);
+    }
+
+    public BookManager(Pool pool, int perBookOrders, FillListener fills) {
+        this.fills = fills;
         this.pool = pool;
         this.perBookOrders = perBookOrders;
     }
@@ -72,7 +83,10 @@ public final class BookManager implements ItchListener {
                                 int executedShares, long matchNumber) {
         messages++;
         executions++;
-        book(stockLocate).execute(orderRef, executedShares);
+        final int price = book(stockLocate).executeAndGetPrice(orderRef, executedShares);
+        if (fills != null && price != -1) {
+            fills.onFill(stockLocate, orderRef, executedShares, price, matchNumber);
+        }
     }
 
     @Override
@@ -81,7 +95,10 @@ public final class BookManager implements ItchListener {
                                          byte printable, int priceE4) {
         messages++;
         executions++;
-        book(stockLocate).execute(orderRef, executedShares);
+        final int price = book(stockLocate).executeAndGetPrice(orderRef, executedShares);
+        if (fills != null && price != -1) {
+            fills.onFill(stockLocate, orderRef, executedShares, priceE4, matchNumber);
+        }
     }
 
     @Override

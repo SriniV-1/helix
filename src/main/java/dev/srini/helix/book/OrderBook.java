@@ -71,15 +71,21 @@ public final class OrderBook {
 
     /** Execute {@code shares} against a resting order; removes it when fully filled. */
     public void execute(long orderRef, int shares) {
+        executeAndGetPrice(orderRef, shares);
+    }
+
+    int executeAndGetPrice(long orderRef, int shares) {
         final Order order = ordersByRef.get(orderRef);
         if (order == null) {
-            return; // order for an instrument/session we did not track
+            return NO_PRICE;
         }
+        final int price = order.priceE4;
         order.shares -= shares;
         order.level.totalShares -= shares;
         if (order.shares <= 0) {
             remove(order);
         }
+        return price;
     }
 
     /** Cancel part of a resting order; ITCH sends Delete for full cancels. */
@@ -155,6 +161,24 @@ public final class OrderBook {
         final boolean bid = side == BUY;
         out.sort((a, b) -> bid ? Integer.compare(b[0], a[0]) : Integer.compare(a[0], b[0]));
         return out.size() > depth ? new java.util.ArrayList<>(out.subList(0, depth)) : out;
+    }
+
+    public record RestingOrder(long ref, int shares) {}
+
+    /** Allocating FIFO snapshot for diagnostics. Call only when the book is quiescent. */
+    public java.util.List<RestingOrder> fifoAt(byte side, int priceE4) {
+        final PriceLevel level = levels(side).get(priceE4);
+        if (level == null) {
+            return java.util.List.of();
+        }
+        final var result = new java.util.ArrayList<RestingOrder>(level.orderCount);
+        for (Order order = level.head; order != null; order = order.next) {
+            if (result.size() >= level.orderCount) {
+                throw new IllegalStateException("FIFO longer than level count");
+            }
+            result.add(new RestingOrder(order.ref, order.shares));
+        }
+        return result;
     }
 
     /** First order in time priority at a price, or 0 if the level is empty. */

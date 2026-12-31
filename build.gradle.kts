@@ -44,3 +44,11 @@ tasks.register<JavaExec>("demoServer") {
     mainClass = "dev.srini.helix.engine.DemoServer"
     classpath = sourceSets["main"].runtimeClasspath
 }
+
+tasks.register<JavaExec>("replayProfile") {
+    group = "verification"
+    description = "Measure warmed replay paths and burst completion latency"
+    mainClass = "dev.srini.helix.engine.ReplayProfile"
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = "2g"
+}

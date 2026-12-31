@@ -117,4 +117,24 @@ class ShardWorkerShutdownTest {
         assertEquals(backlog, worker.books.messages(),
                 "a full ring at shutdown must be drained, not dropped");
     }
+
+    @Test
+    void drainCrossesPaddingAtTheEndOfTheRing(@TempDir Path dir) throws IOException {
+        // 21 add records at 48 bytes each leave just 16 bytes of tail space.
+        // Drain those records, then enqueue one more. The next contiguous
+        // read sees only padding and returns 0, with the add waiting at index 0.
+        final OneToOneRingBuffer ring = new OneToOneRingBuffer(new UnsafeBuffer(
+                ByteBuffer.allocateDirect(1024 + RingBufferDescriptor.TRAILER_LENGTH)));
+        assertEquals(21, fill(ring, capture(dir, 21)));
+        assertEquals(21, ring.read((type, buffer, offset, length) -> {}));
+        assertEquals(1, fill(ring, capture(dir, 1)));
+
+        final ShardedReplay.Worker worker = new ShardedReplay.Worker(ring);
+        worker.done = true;
+        worker.run();
+
+        assertEquals(1, worker.books.messages());
+        assertEquals(100, worker.books.bookIfPresent(1).sharesAt((byte) 'B', 10_000));
+        assertEquals(ring.producerPosition(), ring.consumerPosition());
+    }
 }

@@ -1,0 +1,52 @@
+name: Replay correctness
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - run: bash gradlew --no-daemon test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay-tests
+          path: |
+            build/test-results/test/
+            build/replay-failures/
+
+  profile:
+    if: github.event_name != 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Record environment and raw repetitions
+        shell: bash
+        run: |
+          mkdir -p build/profile
+          { git rev-parse HEAD; lscpu; free -h; java -version; } > build/profile/host.txt 2>&1
+          bash gradlew --no-daemon -q replayProfile | tee build/profile/replay.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replay-profile
+          path: build/profile/
