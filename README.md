@@ -27,9 +27,12 @@ time & sales tape, and interactive order entry.
   valid ITCH stream so the engine runs and benchmarks without NASDAQ's licensed
   historical data.
 
-## Measured performance
+## Historical performance
 
-JMH, warm JVM, single core (Apple Silicon, JDK 24). Reproduce with `./gradlew jmh`.
+These measurements predate the synthetic order-lifecycle correction. The revised
+generator tracks remaining shares for every live order and retires fully executed
+references. The same seed can now produce a different workload. The single-core
+JMH numbers used a warm JVM on Apple Silicon with JDK 24.
 
 | Path | Result |
 | --- | --- |
@@ -42,14 +45,40 @@ The sharded pipeline (`engine/ShardedReplay`) partitions books across worker
 threads by stock-locate id. `ShardedReplay captures/synthetic.itch 8` on 5M
 messages, 8-core machine, range over five runs: 1 thread 4.4-5.1M/sec, 2 shards
 8.8-9.8M, 4 shards 11.5-16.4M, 8 shards 10.7-12.8M. Going past 4 shards gains
-little, since 8 workers plus the reader oversubscribe the cores. At the 4-shard
-rate a full ITCH trading day (~230M messages) rebuilds in roughly 14-20 seconds.
+little, since 8 workers plus the reader oversubscribe the cores.
+
+### Repeat the measurements on a fresh capture
+
+Run `./gradlew -q replayProfile` with Java 21 or manually dispatch
+[Replay correctness](.github/workflows/replay.yml). After the tests pass, the
+manual job uploads the Git revision, runner CPU, memory, Java version and raw
+repetitions as `replay-profile`. Hosted runner timings depend on CPU contention.
+
+Each workload uses seed 42, 128 symbols and 512,000 frames. The first is uniform.
+The second assigns 90% of symbol draws to locate 1. The report includes the
+observed count. The same bytes drive three warmups and five recorded repetitions
+of each path. Generation, disk reads, initial pool allocation and thread creation
+are outside the timers.
+
+- Decode dispatches to a counting listener.
+- Inline rebuild decodes and mutates books on the calling thread.
+- Sharded replay includes routing, four workers and shutdown.
+- The closed-loop burst run sends 512 frames, waits for all four workers to
+  apply them and repeats 1,000 times. It reports throughput and nearest-rank
+  p95, p99 and maximum time per **burst**, in nanoseconds. This measures batch
+  completion. Individual message delays and sustained open-loop overload
+  require separate experiments.
+
+The synthetic workload tests engine behavior. It provides no evidence of
+trading profitability.
 
 Shutdown correctness: a worker that observes its stop flag while its ring still
 holds messages must drain the ring before exiting, or those messages are lost
-silently. One 4 MiB shard ring holds 87,381 add-order messages, so that is the
-worst case a single shard can drop. `ShardWorkerShutdownTest` pins both the
-occupancy and the drain; every case in it fails if the drain loop is removed.
+silently. One 4 MiB shard ring holds 87,381 add-order messages. The capacity
+varies with the message mix. `ShardWorkerShutdownTest` pins both the add-only
+occupancy and the drain. Its wrap regression leaves 16 bytes at the end of a
+1 KiB ring. A read can consume only padding, report zero and leave a valid add at
+index zero. The worker now drains through the producer's final position.
 
 ## Allocation
 
@@ -68,10 +97,25 @@ java -cp "$CP" dev.srini.helix.engine.AllocationProfile
 
 ## Correctness
 
+Pull requests run `./gradlew test` on Java 21. To run just the replay checks, use
+`./gradlew test --tests 'dev.srini.helix.engine.*'`.
+
+`ShardedParityTest` independently reads framed bytes with `ByteBuffer` and
+tracks live orders in insertion order. It compares the real sharded pipeline
+with this model every 1,021 frames and after shutdown. The producer signals
+shutdown immediately after sending the final batch. The test covers one, two
+and four shards, uniform and 90%
+hot-symbol streams, and an eight-event FIFO fixture. It compares the instrument
+set, best prices, all levels, aggregates, per-order quantities, FIFO references
+and per-symbol execution records. These fills come from ITCH execution messages.
+Aggressive order matching is tested separately. On a mismatch, the failing
+input prefix is saved under `build/replay-failures/` and uploaded alongside
+the JUnit reports. The filename records the seed or scenario, shard count and
+frame number. `SyntheticLifecycleTest` also checks 10,000 frames on one symbol.
+
 `OrderBookTest` pins price-time-priority semantics — FIFO time priority within a
 level, partial vs. full execution, best-bid/ask promotion on level collapse, and
-replace losing time priority — and is the reference the replay path is checked
-against. `MatchingEngineTest` pins the crossing rules: price then time priority,
+replace losing time priority. `MatchingEngineTest` pins the crossing rules: price then time priority,
 partial fills, multi-level sweeps, resting residual, market-order behavior, and
 trades printing at the passive price. `ParserRoundTripTest` proves the wire format
 is symmetric: every field `ItchWriter` emits decodes back identically through
@@ -98,6 +142,7 @@ book/    OrderBook, PriceLevel, Order, Pool, BookManager, MatchingEngine
          PriceLadder                     — evaluated array-backed level store
 io/      ItchFileReader, ItchWriter, SyntheticCapture
 engine/  Replay, ShardedReplay,          — single- and multi-threaded drivers
+         ReplayProfile,                  — warmed repetitions and burst timing
          AllocationProfile,              — JFR / exact allocation check
          DemoServer                      — HTTP/JSON API + serves the demo page
 docs/    index.html                      — demo UI (connected to engine, or JS fallback)

@@ -2,6 +2,7 @@ package dev.srini.helix.io;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Random;
 
 /**
@@ -36,12 +37,22 @@ public final class SyntheticCapture {
      * @return number of messages written
      */
     public static long generate(Path out, int symbols, long targetMessages, long seed) throws IOException {
+        return generate(out, symbols, targetMessages, seed, 0);
+    }
+
+    /** Zero selects uniform sampling. Otherwise locate 1 receives hotPercent of draws in expectation. */
+    public static long generate(Path out, int symbols, long targetMessages, long seed, int hotPercent)
+            throws IOException {
+        if (symbols < 1 || symbols > 65535 || targetMessages < 1 || hotPercent < 0 || hotPercent > 100) {
+            throw new IllegalArgumentException("invalid symbol count, message count or hot percentage");
+        }
         final Random rng = new Random(seed);
         long messages = 0;
         long nextRef = 1;
         long ts = 9L * 3600 * 1_000_000_000L; // 09:00 in nanos since midnight
 
-        // Live order refs per symbol, kept in a simple growable ring for reuse.
+        // Dense per-symbol arrays. Swap the last entry into a depleted slot.
+        final int[][] remaining = new int[symbols][64];
         final long[][] live = new long[symbols][64];
         final int[] liveCount = new int[symbols];
         final int[] basePrice = new int[symbols];
@@ -54,7 +65,8 @@ public final class SyntheticCapture {
             messages++;
 
             while (messages < targetMessages) {
-                final int s = rng.nextInt(symbols);
+                final int s = hotPercent == 0 || symbols == 1 ? rng.nextInt(symbols)
+                        : rng.nextInt(100) < hotPercent ? 0 : 1 + rng.nextInt(symbols - 1);
                 final int locate = s + 1;
                 ts += 1 + rng.nextInt(500);
 
@@ -67,26 +79,37 @@ public final class SyntheticCapture {
                     final int shares = (1 + rng.nextInt(20)) * 100;
                     final long ref = nextRef++;
                     w.addOrder(locate, ts, ref, side, shares, symbolBits(s), price);
-                    if (liveCount[s] < live[s].length) {
-                        live[s][liveCount[s]++] = ref;
+                    if (liveCount[s] == live[s].length) {
+                        live[s] = Arrays.copyOf(live[s], liveCount[s] * 2);
+                        remaining[s] = Arrays.copyOf(remaining[s], liveCount[s] * 2);
                     }
-                } else if (roll < 70) {
-                    final int idx = rng.nextInt(liveCount[s]);
-                    w.orderExecuted(locate, ts, live[s][idx], 100, nextRef++);
-                } else if (roll < 82) {
-                    final int idx = rng.nextInt(liveCount[s]);
-                    w.orderCancel(locate, ts, live[s][idx], 100);
-                } else if (roll < 94) {
-                    final int idx = rng.nextInt(liveCount[s]);
-                    w.orderDelete(locate, ts, live[s][idx]);
-                    live[s][idx] = live[s][--liveCount[s]];
+                    live[s][liveCount[s]] = ref;
+                    remaining[s][liveCount[s]++] = shares;
                 } else {
                     final int idx = rng.nextInt(liveCount[s]);
-                    final long oldRef = live[s][idx];
-                    final long newRef = nextRef++;
-                    final int price = Math.max(1_0000, basePrice[s] + (rng.nextInt(200) - 100) * 100);
-                    w.orderReplace(locate, ts, oldRef, newRef, (1 + rng.nextInt(20)) * 100, price);
-                    live[s][idx] = newRef;
+                    final long ref = live[s][idx];
+                    if (roll < 70) {
+                        w.orderExecuted(locate, ts, ref, 100, nextRef++);
+                        remaining[s][idx] -= 100;
+                    } else if (roll < 82 && remaining[s][idx] > 100) {
+                        w.orderCancel(locate, ts, ref, 100);
+                        remaining[s][idx] -= 100;
+                    } else if (roll < 94) {
+                        w.orderDelete(locate, ts, ref);
+                        remaining[s][idx] = 0;
+                    } else {
+                        final long newRef = nextRef++;
+                        final int price = Math.max(1_0000, basePrice[s] + (rng.nextInt(200) - 100) * 100);
+                        final int shares = (1 + rng.nextInt(20)) * 100;
+                        w.orderReplace(locate, ts, ref, newRef, shares, price);
+                        live[s][idx] = newRef;
+                        remaining[s][idx] = shares;
+                    }
+                    if (remaining[s][idx] == 0) {
+                        int last = --liveCount[s];
+                        live[s][idx] = live[s][last];
+                        remaining[s][idx] = remaining[s][last];
+                    }
                 }
                 messages++;
             }

@@ -13,6 +13,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.function.IntFunction;
 
 /**
  * Multi-threaded replay that shards order books across worker threads by
@@ -24,7 +25,7 @@ import java.nio.file.Path;
  * routed to a single owning worker and applied in arrival order, while different
  * instruments proceed fully in parallel — no locks, no shared book state.
  *
- * <p>Pipeline: one reader thread walks the memory-mapped capture, reads the
+ * <p>Pipeline: one reader thread walks the in-memory capture, reads the
  * 2-byte locate from each frame, and copies the raw message into the owning
  * shard's single-producer/single-consumer ring buffer (Agrona
  * {@link OneToOneRingBuffer}). Each worker drains its ring, decodes with its own
@@ -35,7 +36,7 @@ import java.nio.file.Path;
  */
 public final class ShardedReplay {
 
-    private static final int RING_CAPACITY = 1 << 22;   // 4 MiB payload per shard
+    static final int RING_CAPACITY = 1 << 22;   // 4 MiB payload per shard
     private static final ByteOrder BE = ByteOrder.BIG_ENDIAN;
     private static final int WARMUP = 3;
     private static final int MEASURE = 5;
@@ -82,7 +83,7 @@ public final class ShardedReplay {
     }
 
     /** Baseline: decode and apply inline on the calling thread. */
-    private static long singleThread(UnsafeBuffer src, long size) {
+    static long singleThread(UnsafeBuffer src, long size) {
         final BookManager books = new BookManager(new Pool(1 << 20, 1 << 16), 4096);
         final ItchParser parser = new ItchParser(books);
         final long start = System.nanoTime();
@@ -99,75 +100,136 @@ public final class ShardedReplay {
     }
 
     /** Sharded: route by locate to per-worker rings; workers decode + apply in parallel. */
-    private static long sharded(UnsafeBuffer src, long size, int shards, int expected)
+    static long sharded(UnsafeBuffer src, long size, int shards, int expected)
             throws InterruptedException {
-        final OneToOneRingBuffer[] rings = new OneToOneRingBuffer[shards];
-        final Worker[] workers = new Worker[shards];
-        final Thread[] threads = new Thread[shards];
-        for (int i = 0; i < shards; i++) {
-            final UnsafeBuffer rb = new UnsafeBuffer(
-                    ByteBuffer.allocateDirect(RING_CAPACITY + RingBufferDescriptor.TRAILER_LENGTH));
-            rings[i] = new OneToOneRingBuffer(rb);
-            workers[i] = new Worker(rings[i]);
-            threads[i] = new Thread(workers[i], "shard-" + i);
-            threads[i].start();
-        }
-
+        final Pipeline pipeline = new Pipeline(shards, RING_CAPACITY, null);
         final long start = System.nanoTime();
-        int offset = 0;
-        while (offset + 2 <= size) {
-            final int len = src.getShort(offset, BE) & 0xFFFF;
-            if (len == 0 || offset + 2 + len > size) {
-                break;
+        try (pipeline) {
+            int offset = 0;
+            while (offset + 2 <= size) {
+                final int len = src.getShort(offset, BE) & 0xFFFF;
+                if (len == 0 || offset + 2 + len > size) {
+                    break;
+                }
+                pipeline.send(src, offset + 2, len);
+                offset += 2 + len;
             }
-            final int locate = src.getShort(offset + 3, BE) & 0xFFFF; // header: type(1) then locate(2)
-            final OneToOneRingBuffer ring = rings[locate & (shards - 1)];
-            final int msgOffset = offset + 2;
-            while (!ring.write(1, src, msgOffset, len)) {
-                Thread.onSpinWait();
-            }
-            offset += 2 + len;
-        }
-        for (Worker w : workers) {
-            w.done = true;
-        }
-        for (Thread t : threads) {
-            t.join();
         }
         final long elapsed = System.nanoTime() - start;
-
-        long processed = 0;
-        for (Worker w : workers) {
-            processed += w.books.messages();
-        }
-        if (processed != expected) {
-            throw new IllegalStateException("sharded processed " + processed + " != " + expected);
-        }
+        pipeline.verifyCount(expected);
         return elapsed;
+    }
+
+    /** Single producer. The CLI, checkpoint tests and burst measurements use the same routing. */
+    static final class Pipeline implements AutoCloseable {
+        final Worker[] workers;
+        private final Thread[] threads;
+
+        Pipeline(int shards, int capacity, IntFunction<BookManager.FillListener> observers) {
+            if (Integer.bitCount(shards) != 1 || shards <= 0) {
+                throw new IllegalArgumentException("shard count must be a positive power of two");
+            }
+            workers = new Worker[shards];
+            threads = new Thread[shards];
+            for (int i = 0; i < shards; i++) {
+                final UnsafeBuffer rb = new UnsafeBuffer(
+                        ByteBuffer.allocateDirect(capacity + RingBufferDescriptor.TRAILER_LENGTH));
+                workers[i] = new Worker(new OneToOneRingBuffer(rb),
+                        observers == null ? null : observers.apply(i));
+                threads[i] = new Thread(workers[i], "shard-" + i);
+            }
+            for (Thread thread : threads) {
+                thread.start();
+            }
+        }
+
+        void send(UnsafeBuffer src, int msgOffset, int len) {
+            final int locate = src.getShort(msgOffset + 1, BE) & 0xFFFF;
+            final Worker worker = workers[locate & (workers.length - 1)];
+            while (!worker.ring.write(1, src, msgOffset, len)) {
+                worker.checkFailure();
+                Thread.onSpinWait();
+            }
+        }
+
+        // Only the producer calls this. Agrona publishes the consumer position
+        // after handling the batch. No new writes occur during inspection.
+        void awaitIdle() {
+            for (Worker worker : workers) {
+                long target = worker.ring.producerPosition();
+                while (worker.ring.consumerPosition() != target) {
+                    worker.checkFailure();
+                    Thread.onSpinWait();
+                }
+                worker.checkFailure();
+            }
+        }
+
+        void verifyCount(long expected) {
+            long processed = 0;
+            for (Worker worker : workers) {
+                processed += worker.books.messages();
+            }
+            if (processed != expected) {
+                throw new IllegalStateException("sharded processed " + processed + " != " + expected);
+            }
+        }
+
+        @Override
+        public void close() throws InterruptedException {
+            for (Worker worker : workers) {
+                worker.done = true;
+            }
+            for (Thread thread : threads) {
+                thread.join();
+            }
+            for (Worker worker : workers) {
+                worker.checkFailure();
+            }
+        }
     }
 
     static final class Worker implements Runnable {
         final OneToOneRingBuffer ring;
-        final BookManager books = new BookManager(new Pool(1 << 18, 1 << 14), 4096);
-        private final ItchParser parser = new ItchParser(books);
-        private final MessageHandler handler = (typeId, buffer, index, length) -> parser.parse(buffer, index);
+        final BookManager books;
+        private final MessageHandler handler;
+        private volatile Throwable failure;
         volatile boolean done;
 
         Worker(OneToOneRingBuffer ring) {
+            this(ring, null);
+        }
+
+        Worker(OneToOneRingBuffer ring, BookManager.FillListener fills) {
             this.ring = ring;
+            books = new BookManager(new Pool(1 << 18, 1 << 14), 4096, fills);
+            final ItchParser parser = new ItchParser(books);
+            handler = (typeId, buffer, index, length) -> parser.parse(buffer, index);
+        }
+
+        void checkFailure() {
+            if (failure != null) {
+                throw new IllegalStateException("shard failed", failure);
+            }
         }
 
         @Override
         public void run() {
-            while (!done) {
-                if (ring.read(handler) == 0) {
-                    Thread.onSpinWait();
+            try {
+                while (!done) {
+                    if (ring.read(handler) == 0) {
+                        Thread.onSpinWait();
+                    }
                 }
-            }
-            // The reader writes every message before setting done, so once done is
-            // observed no more writes occur: drain whatever remains to zero.
-            while (ring.read(handler) != 0) {
-                // keep draining
+                // A read can consume only wrap padding and return zero even
+                // when a message waits at index zero. The producer has stopped.
+                final long end = ring.producerPosition();
+                while (ring.consumerPosition() != end) {
+                    ring.read(handler);
+                }
+            } catch (RuntimeException | Error ex) {
+                failure = ex;
+                throw ex;
             }
         }
     }
